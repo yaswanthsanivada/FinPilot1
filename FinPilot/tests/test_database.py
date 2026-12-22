@@ -1,0 +1,12 @@
+from database import DB_PATH, delete_budget, get_budgets, init_db, add_budget
+
+
+def test_budget_crud(tmp_path, monkeypatch):
+    monkeypatch.setattr("database.DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr("database._DB_INITIALIZED", False)
+    init_db(force=True)
+    row_id = add_budget("Test", "2026-12", 100, 80)
+    rows = get_budgets(period="2026-12")
+    assert any(row["id"] == row_id and row["category"] == "Test" for row in rows)
+    delete_budget(row_id)
+    assert not get_budgets(period="2026-12")
