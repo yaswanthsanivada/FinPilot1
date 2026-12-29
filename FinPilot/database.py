@@ -1,7 +1,9 @@
 """SQLite connection factory, schema setup, migrations, and CRUD helpers."""
 import sqlite3
 import logging
+from datetime import datetime, timezone
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Generator, Optional
 from modules.config import DB_PATH
 from modules.auth import hash_password, verify_password
@@ -10,7 +12,9 @@ logger = logging.getLogger(__name__)
 
 
 class DatabaseInitializationError(RuntimeError):
-    pass
+    def __init__(self, message: str, details=None):
+        super().__init__(message)
+        self.details = details
 
 
 REQUIRED_TABLES = {
@@ -57,6 +61,130 @@ REQUIRED_COLUMNS = {
                    "entity_id", "details", "created_at"},
 }
 
+MIGRATION_COLUMN_DEFINITIONS = {
+    "businesses": {
+        "id": "INTEGER PRIMARY KEY",
+        "name": "TEXT NOT NULL DEFAULT ''",
+        "base_currency": "TEXT NOT NULL DEFAULT 'INR'",
+        "created_at": "TEXT NOT NULL DEFAULT ''",
+    },
+    "users": {
+        "id": "INTEGER PRIMARY KEY",
+        "email": "TEXT",
+        "display_name": "TEXT NOT NULL DEFAULT ''",
+        "password_hash": "TEXT NOT NULL DEFAULT ''",
+        "password_salt": "TEXT NOT NULL DEFAULT ''",
+        "is_active": "INTEGER NOT NULL DEFAULT 1",
+        "created_at": "TEXT NOT NULL DEFAULT ''",
+    },
+    "memberships": {
+        "id": "INTEGER PRIMARY KEY",
+        "business_id": "INTEGER NOT NULL",
+        "user_id": "INTEGER NOT NULL",
+        "role": "TEXT NOT NULL DEFAULT 'Analyst'",
+    },
+    "budgets": {
+        "id": "INTEGER PRIMARY KEY",
+        "category": "TEXT NOT NULL DEFAULT ''",
+        "category_type": "TEXT NOT NULL DEFAULT 'expense'",
+        "period": "TEXT NOT NULL DEFAULT ''",
+        "budgeted": "REAL NOT NULL DEFAULT 0",
+        "actual": "REAL NOT NULL DEFAULT 0",
+        "notes": "TEXT NOT NULL DEFAULT ''",
+        "business_id": "INTEGER NOT NULL DEFAULT 1",
+    },
+    "scenarios": {
+        "id": "INTEGER PRIMARY KEY",
+        "name": "TEXT NOT NULL DEFAULT ''",
+        "dm": "REAL NOT NULL DEFAULT 0",
+        "dl": "REAL NOT NULL DEFAULT 0",
+        "mo": "REAL NOT NULL DEFAULT 0",
+        "quantity": "REAL NOT NULL DEFAULT 0",
+        "selling_price": "REAL NOT NULL DEFAULT 0",
+        "variable_cost": "REAL NOT NULL DEFAULT 0",
+        "fixed_cost": "REAL NOT NULL DEFAULT 0",
+        "created_at": "TEXT NOT NULL DEFAULT ''",
+        "business_id": "INTEGER NOT NULL DEFAULT 1",
+    },
+    "revenue_records": {
+        "id": "INTEGER PRIMARY KEY",
+        "business_id": "INTEGER NOT NULL DEFAULT 1",
+        "period": "TEXT NOT NULL DEFAULT ''",
+        "category": "TEXT NOT NULL DEFAULT ''",
+        "amount": "REAL NOT NULL DEFAULT 0",
+        "quantity": "REAL NOT NULL DEFAULT 0",
+        "notes": "TEXT NOT NULL DEFAULT ''",
+        "created_at": "TEXT NOT NULL DEFAULT ''",
+    },
+    "expense_records": {
+        "id": "INTEGER PRIMARY KEY",
+        "business_id": "INTEGER NOT NULL DEFAULT 1",
+        "period": "TEXT NOT NULL DEFAULT ''",
+        "category": "TEXT NOT NULL DEFAULT ''",
+        "amount": "REAL NOT NULL DEFAULT 0",
+        "notes": "TEXT NOT NULL DEFAULT ''",
+        "created_at": "TEXT NOT NULL DEFAULT ''",
+    },
+    "products": {
+        "id": "INTEGER PRIMARY KEY",
+        "business_id": "INTEGER NOT NULL DEFAULT 1",
+        "name": "TEXT NOT NULL DEFAULT ''",
+        "sku": "TEXT",
+        "unit_cost": "REAL NOT NULL DEFAULT 0",
+        "selling_price": "REAL NOT NULL DEFAULT 0",
+        "reorder_level": "REAL NOT NULL DEFAULT 0",
+    },
+    "inventory_transactions": {
+        "id": "INTEGER PRIMARY KEY",
+        "business_id": "INTEGER NOT NULL DEFAULT 1",
+        "product_id": "INTEGER",
+        "movement_type": "TEXT NOT NULL DEFAULT 'adjustment'",
+        "quantity": "REAL NOT NULL DEFAULT 0",
+        "unit_cost": "REAL NOT NULL DEFAULT 0",
+        "reference": "TEXT NOT NULL DEFAULT ''",
+        "period": "TEXT NOT NULL DEFAULT ''",
+        "created_at": "TEXT NOT NULL DEFAULT ''",
+    },
+    "cash_transactions": {
+        "id": "INTEGER PRIMARY KEY",
+        "business_id": "INTEGER NOT NULL DEFAULT 1",
+        "period": "TEXT NOT NULL DEFAULT ''",
+        "category": "TEXT NOT NULL DEFAULT ''",
+        "cash_flow_type": "TEXT NOT NULL DEFAULT 'operating'",
+        "direction": "TEXT NOT NULL DEFAULT 'outflow'",
+        "amount": "REAL NOT NULL DEFAULT 0",
+        "counterparty": "TEXT NOT NULL DEFAULT ''",
+        "due_date": "TEXT",
+        "status": "TEXT NOT NULL DEFAULT 'recorded'",
+        "notes": "TEXT NOT NULL DEFAULT ''",
+        "created_at": "TEXT NOT NULL DEFAULT ''",
+    },
+    "financial_alerts": {
+        "id": "INTEGER PRIMARY KEY",
+        "business_id": "INTEGER NOT NULL DEFAULT 1",
+        "period": "TEXT NOT NULL DEFAULT ''",
+        "category": "TEXT NOT NULL DEFAULT ''",
+        "issue": "TEXT NOT NULL DEFAULT ''",
+        "severity": "TEXT NOT NULL DEFAULT 'low'",
+        "baseline": "REAL",
+        "actual": "REAL",
+        "deviation": "REAL",
+        "suggested_action": "TEXT NOT NULL DEFAULT ''",
+        "resolved": "INTEGER NOT NULL DEFAULT 0",
+        "created_at": "TEXT NOT NULL DEFAULT ''",
+    },
+    "audit_logs": {
+        "id": "INTEGER PRIMARY KEY",
+        "business_id": "INTEGER NOT NULL DEFAULT 1",
+        "user_id": "INTEGER",
+        "action": "TEXT NOT NULL DEFAULT ''",
+        "entity_type": "TEXT NOT NULL DEFAULT ''",
+        "entity_id": "INTEGER",
+        "details": "TEXT NOT NULL DEFAULT ''",
+        "created_at": "TEXT NOT NULL DEFAULT ''",
+    },
+}
+
 
 def get_connection() -> sqlite3.Connection:
     return sqlite3.connect(
@@ -84,6 +212,132 @@ def database_connection() -> Generator[sqlite3.Connection, None, None]:
             conn.close()
 
 
+def inspect_database_schema(conn: sqlite3.Connection) -> dict:
+    table_names = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+    }
+    report = {
+        "tables": sorted(table_names),
+        "missing_tables": sorted(REQUIRED_TABLES - table_names),
+        "missing_columns": {},
+        "column_details": {},
+    }
+    for table in sorted(REQUIRED_COLUMNS):
+        if table not in table_names:
+            continue
+        pragma_rows = []
+        for row in conn.execute(f"PRAGMA table_info({table})").fetchall():
+            pragma_rows.append({
+                "name": row[1],
+                "type": row[2],
+                "not_null": bool(row[3]),
+                "default": row[4],
+                "primary_key": bool(row[5]),
+            })
+        actual_names = {row["name"] for row in pragma_rows}
+        missing = sorted(set(REQUIRED_COLUMNS[table]) - actual_names)
+        if missing:
+            report["missing_columns"][table] = missing
+        report["column_details"][table] = [
+            {
+                "name": row["name"],
+                "type": row["type"],
+                "not_null": row["not_null"],
+                "default": row["default"],
+                "primary_key": row["primary_key"],
+            }
+            for row in pragma_rows
+        ]
+    return report
+
+
+def create_database_backup() -> Optional[Path]:
+    if not DB_PATH.exists():
+        return None
+    backup_dir = DB_PATH.parent / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup_path = backup_dir / f"finpilot-{timestamp}.db"
+    source = sqlite3.connect(DB_PATH, timeout=30)
+    destination = sqlite3.connect(backup_path, timeout=30)
+    try:
+        source.backup(destination)
+        destination.execute("PRAGMA integrity_check").fetchone()
+    finally:
+        destination.close()
+        source.close()
+    logger.info("Created verified SQLite backup before migration.")
+    return backup_path
+
+
+def apply_safe_column_migrations(conn: sqlite3.Connection) -> list:
+    migrations_applied = []
+    table_names = {
+        row["name"]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+    }
+    for table in sorted(MIGRATION_COLUMN_DEFINITIONS):
+        if table not in table_names:
+            continue
+        existing = {
+            row["name"]
+            for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        for column, definition in MIGRATION_COLUMN_DEFINITIONS[table].items():
+            if column in existing:
+                continue
+            if column == "id":
+                raise DatabaseInitializationError(
+                    "Cannot safely add a primary key to an existing table.",
+                    {table: ["id"]},
+                )
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+            )
+            migrations_applied.append(f"{table}.{column}")
+
+    if "budgets" in table_names:
+        budget_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(budgets)").fetchall()
+        }
+        if "period" in budget_columns:
+            if "month_year" in budget_columns:
+                conn.execute(
+                    "UPDATE budgets SET period = "
+                    "COALESCE(NULLIF(period, ''), month_year)"
+                )
+        if "budgeted" in budget_columns:
+            if "planned_amount" in budget_columns:
+                conn.execute(
+                    "UPDATE budgets SET budgeted = "
+                    "COALESCE(budgeted, planned_amount)"
+                )
+        if "actual" in budget_columns:
+            if "actual_amount" in budget_columns:
+                conn.execute(
+                    "UPDATE budgets SET actual = "
+                    "COALESCE(actual, actual_amount)"
+                )
+
+    if "products" in table_names:
+        product_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(products)").fetchall()
+        }
+        if "selling_price" in product_columns and "target_selling_price" in product_columns:
+            conn.execute(
+                "UPDATE products SET selling_price = "
+                "COALESCE(selling_price, target_selling_price)"
+            )
+    return migrations_applied
+
+
 def verify_database_schema(conn: sqlite3.Connection) -> None:
     table_names = {
         row["name"]
@@ -93,10 +347,13 @@ def verify_database_schema(conn: sqlite3.Connection) -> None:
     }
     missing_tables = REQUIRED_TABLES - table_names
     if missing_tables:
+        logger.error("Missing required tables: %s", sorted(missing_tables))
         raise DatabaseInitializationError(
-            "Database schema is missing required tables."
+            "Database schema is missing required tables.",
+            missing_tables,
         )
 
+    missing_by_table = {}
     for table, required_columns in REQUIRED_COLUMNS.items():
         actual_columns = {
             row["name"]
@@ -104,9 +361,13 @@ def verify_database_schema(conn: sqlite3.Connection) -> None:
         }
         missing_columns = required_columns - actual_columns
         if missing_columns:
-            raise DatabaseInitializationError(
-                "Database schema is missing required columns."
-            )
+            missing_by_table[table] = sorted(missing_columns)
+    if missing_by_table:
+        logger.error("Missing required columns: %s", missing_by_table)
+        raise DatabaseInitializationError(
+            "Database schema is missing required columns.",
+            missing_by_table,
+        )
 
     foreign_key_targets = {
         "memberships": {("business_id", "businesses"), ("user_id", "users")},
@@ -127,8 +388,19 @@ def verify_database_schema(conn: sqlite3.Connection) -> None:
             for row in conn.execute(f"PRAGMA foreign_key_list({table})").fetchall()
         }
         if not expected.issubset(actual):
+            missing_foreign_keys = {
+                table: sorted(
+                    f"{column}->{target}"
+                    for column, target in sorted(expected - actual)
+                )
+            }
+            logger.error(
+                "Missing required foreign keys: %s",
+                missing_foreign_keys,
+            )
             raise DatabaseInitializationError(
-                "Database schema is missing required foreign keys."
+                "Database schema is missing required foreign keys.",
+                missing_foreign_keys,
             )
 
 
@@ -274,37 +546,20 @@ def init_db(force: bool = False) -> None:
     );
     """
     try:
+        pre_migration_report = None
+        if DB_PATH.exists():
+            with database_connection() as conn:
+                pre_migration_report = inspect_database_schema(conn)
+            if (pre_migration_report["missing_tables"]
+                    or pre_migration_report["missing_columns"]):
+                create_database_backup()
+
         with database_connection() as conn:
             conn.executescript(schema_sql)
 
         with database_connection() as conn:
-            for table in ("budgets", "scenarios"):
-                columns = {
-                    row["name"]
-                    for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
-                }
-                if "business_id" not in columns:
-                    conn.execute(
-                        f"ALTER TABLE {table} "
-                        "ADD COLUMN business_id INTEGER NOT NULL DEFAULT 1"
-                    )
-
-            owned_tables = (
-                "revenue_records", "expense_records", "products",
-                "inventory_transactions", "cash_transactions",
-                "financial_alerts", "audit_logs",
-            )
-            for table in owned_tables:
-                columns = {
-                    row["name"]
-                    for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
-                }
-                if "business_id" not in columns:
-                    conn.execute(
-                        f"ALTER TABLE {table} "
-                        "ADD COLUMN business_id INTEGER NOT NULL DEFAULT 1"
-                    )
-
+            conn.execute("BEGIN")
+            migrations = apply_safe_column_migrations(conn)
             conn.execute(
                 "INSERT OR IGNORE INTO businesses(id, name) VALUES (1, 'My Business')"
             )
@@ -314,6 +569,14 @@ def init_db(force: bool = False) -> None:
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version) VALUES (2)"
             )
+            if migrations:
+                conn.execute(
+                    "INSERT OR IGNORE INTO schema_migrations(version) VALUES (3)"
+                )
+                logger.info(
+                    "Applied idempotent SQLite migrations: %s",
+                    migrations,
+                )
             verify_database_schema(conn)
     except sqlite3.Error as exc:
         logger.exception("Database initialization or migration failed for %s", DB_PATH)

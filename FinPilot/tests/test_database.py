@@ -1,5 +1,4 @@
 import sqlite3
-
 from database import (
     REQUIRED_TABLES,
     add_budget,
@@ -7,6 +6,7 @@ from database import (
     get_budgets,
     get_businesses,
     init_db,
+    inspect_database_schema,
     update_budget,
 )
 
@@ -98,3 +98,92 @@ def test_database_connection_uses_monkeypatched_path(tmp_path, monkeypatch):
     init_db(force=True)
     assert database_path.exists()
     assert get_budgets() == []
+
+
+def test_missing_businesses_columns_are_reported_exactly(tmp_path, monkeypatch):
+    database_path = tmp_path / "businesses-legacy.db"
+    with sqlite3.connect(database_path) as conn:
+        conn.execute("CREATE TABLE businesses(id INTEGER PRIMARY KEY, name TEXT)")
+        conn.execute("INSERT INTO businesses(name) VALUES ('Legacy Business')")
+    monkeypatch.setattr("database.DB_PATH", database_path)
+    init_db(force=True)
+    with sqlite3.connect(database_path) as conn:
+        report = inspect_database_schema(conn)
+    assert "base_currency" in {
+        column["name"] for column in report["column_details"]["businesses"]
+    }
+    assert "created_at" in {
+        column["name"] for column in report["column_details"]["businesses"]
+    }
+
+
+def test_missing_users_columns_are_migrated(tmp_path, monkeypatch):
+    database_path = tmp_path / "users-legacy.db"
+    with sqlite3.connect(database_path) as conn:
+        conn.execute("CREATE TABLE users(id INTEGER PRIMARY KEY)")
+    monkeypatch.setattr("database.DB_PATH", database_path)
+    init_db(force=True)
+    with sqlite3.connect(database_path) as conn:
+        columns = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(users)")
+        }
+    assert {"email", "display_name", "password_hash", "password_salt",
+            "is_active", "created_at"} <= columns
+
+
+def test_missing_budget_and_scenario_columns_preserve_records(tmp_path, monkeypatch):
+    database_path = tmp_path / "legacy-financial.db"
+    with sqlite3.connect(database_path) as conn:
+        conn.execute(
+            "CREATE TABLE budgets(id INTEGER PRIMARY KEY, category TEXT,"
+            " month_year TEXT, planned_amount REAL, actual_amount REAL,"
+            " period TEXT DEFAULT '', budgeted REAL, actual REAL,"
+            " notes TEXT DEFAULT '')"
+        )
+        conn.execute(
+            "INSERT INTO budgets(category, month_year, planned_amount,"
+            " actual_amount) VALUES ('Materials', '2026-12', 900, 750)"
+        )
+        conn.execute(
+            "CREATE TABLE scenarios(id INTEGER PRIMARY KEY, name TEXT,"
+            " dm REAL, dl REAL, mo REAL, quantity REAL,"
+            " selling_price REAL, variable_cost REAL, fixed_cost REAL,"
+            " created_at TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO scenarios(name, dm, dl, mo, quantity,"
+            " selling_price, variable_cost, fixed_cost)"
+            " VALUES ('Legacy', 10, 5, 20, 100, 50, 30, 1000)"
+        )
+    monkeypatch.setattr("database.DB_PATH", database_path)
+    init_db(force=True)
+    with sqlite3.connect(database_path) as conn:
+        budget = conn.execute("SELECT * FROM budgets").fetchone()
+        scenario = conn.execute("SELECT * FROM scenarios").fetchone()
+    assert budget is not None
+    assert scenario is not None
+    assert budget[1] == "Materials"
+
+
+def test_migration_backup_is_created(tmp_path, monkeypatch):
+    database_path = tmp_path / "backup.db"
+    with sqlite3.connect(database_path) as conn:
+        conn.execute("CREATE TABLE legacy_data(id INTEGER PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO legacy_data(value) VALUES ('keep-me')")
+    monkeypatch.setattr("database.DB_PATH", database_path)
+    init_db(force=True)
+    backups = list((tmp_path / "backups").glob("*.db"))
+    assert backups
+    with sqlite3.connect(backups[0]) as conn:
+        row = conn.execute("SELECT value FROM legacy_data").fetchone()
+    assert row[0] == "keep-me"
+
+
+def test_foreign_key_integrity_after_initialization(tmp_path, monkeypatch):
+    database_path = tmp_path / "foreign-keys.db"
+    monkeypatch.setattr("database.DB_PATH", database_path)
+    init_db(force=True)
+    with sqlite3.connect(database_path) as conn:
+        violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+    assert violations == []
