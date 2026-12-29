@@ -1,5 +1,4 @@
 """Data ingestion and in-memory report exporters."""
-import io
 import re
 from io import BytesIO
 
@@ -81,7 +80,7 @@ def generate_excel(sheets):
     wb = Workbook()
     wb.remove(wb.active)
     header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
-    for index, (name, df) in enumerate(sheets):
+    for name, df in sheets:
         ws = wb.create_sheet(name[:31])
         for col, value in enumerate(df.columns, 1):
             cell = ws.cell(row=1, column=col, value=str(value))
@@ -101,7 +100,7 @@ def generate_excel(sheets):
 def generate_pdf(title, tables):
     output = BytesIO()
     doc = SimpleDocTemplate(output, pagesize=A4)
-    styles = getSampleTableStyle = getSampleStyleSheet()
+    styles = getSampleStyleSheet()
     elements = [Paragraph(title, styles["Title"]), Spacer(1, 12)]
     for heading, df in tables:
         elements.append(Paragraph(str(heading), styles["Heading2"]))

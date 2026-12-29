@@ -1,9 +1,8 @@
 """SQLite connection factory, schema setup, migrations, and CRUD helpers."""
 import sqlite3
-from pathlib import Path
 from typing import Optional
+from modules.config import DB_PATH
 
-DB_PATH = Path(__file__).resolve().parent / "data" / "finpilot.db"
 _DB_INITIALIZED = False
 
 
@@ -97,6 +96,18 @@ def get_budgets(period: Optional[str] = None, category: Optional[str] = None):
 def delete_budget(row_id: int) -> None:
     with get_connection() as conn:
         conn.execute("DELETE FROM budgets WHERE id = ?", (int(row_id),))
+
+
+def update_budget(row_id: int, category: str, period: str, budgeted: float,
+                  actual: float, notes: str) -> None:
+    with get_connection() as conn:
+        conn.execute(
+            """UPDATE budgets
+               SET category = ?, period = ?, budgeted = ?, actual = ?, notes = ?
+               WHERE id = ?""",
+            (category.strip(), period.strip(), float(budgeted), float(actual),
+             notes.strip(), int(row_id)),
+        )
 
 
 def save_scenario(name: str, values: dict) -> int:

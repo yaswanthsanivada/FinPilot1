@@ -1,12 +1,12 @@
 # FinPilot
 
-FinPilot is a deploy-ready Streamlit Cost & Management Accounting application. It separates the UI (`app.py`) from SQLite CRUD (`database.py`), pure CMA formulas (`modules/`), configuration, and import/report utilities.
+FinPilot is a deploy-ready, multi-page Streamlit Cost & Management Accounting application. It uses `st.Page` and `st.navigation`, SQLite CRUD, pure CMA formulas, Plotly charts, and in-memory Excel/PDF exports.
 
 ## Local setup
 
 ```powershell
 python -m pip install -r requirements.txt
-streamlit run app.py
+python -m streamlit run app.py
 ```
 
 The SQLite database is persisted at `data/finpilot.db`.
@@ -21,7 +21,8 @@ python -m unittest discover
 
 ## Architecture
 
-- `app.py`: Streamlit navigation, KPI cards, charts, forms, and downloads only.
+- `app.py`: Modern Streamlit navigation frame, shared filters, database setup, and theme.
+- `pages/`: Overview, costing/3D simulation, budgeting, and data/report screens.
 - `database.py`: SQLite connection factory, idempotent initialization/migrations, parameterized CRUD.
 - `modules/costing.py`: Product costing and marginal costing formulas.
 - `modules/budgeting.py`: Variance and budget aggregation formulas.
@@ -33,3 +34,13 @@ Formula customization belongs in the costing/budgeting modules; currency, defaul
 ## Deployment
 
 SQLite fits a persistent single-instance VM/container or Streamlit Community Cloud deployment better than serverless/ephemeral hosting because SQLite is a local file database and is sensitive to instance replacement and multiple writers. Use a persistent mounted volume for containers/VMs, run one application instance, configure backups, and pin dependencies. Community Cloud persistence can be affected by restarts/redeployments, so use external managed storage if database durability across redeployments is required.
+
+### Streamlit Community Cloud (free)
+
+1. Push this repository to GitHub.
+2. Open Streamlit Community Cloud and choose **Create app**.
+3. Select this repository and the `main` branch.
+4. Set the main file path to `FinPilot/app.py`.
+5. Deploy. Streamlit will install `FinPilot/requirements.txt` automatically.
+
+The free tier should be used for demos and single-instance use. SQLite data may be reset when the app restarts or is redeployed; use a managed database for durable production data.

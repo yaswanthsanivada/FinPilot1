@@ -19,3 +19,4 @@ def test_normalize_budget_frame_accepts_aliases():
     df = pd.DataFrame({"category": ["Admin"], "period": ["2026-12"], "planned_amount": [100], "actual": [80]})
     valid, warnings = normalize_budget_frame(df)
     assert len(valid) == 1
+    assert not warnings
