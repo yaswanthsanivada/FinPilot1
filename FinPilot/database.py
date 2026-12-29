@@ -5,8 +5,12 @@ from datetime import datetime, timezone
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Generator, Optional
-from modules.config import DB_PATH
+from modules.config import DB_PATH, DATABASE_URL
 from modules.auth import hash_password, verify_password
+from modules.db_factory import get_engine
+from modules.models import Base
+from modules.postgres_backend import fetch_all, fetch_one, execute
+from sqlalchemy import text
 
 logger = logging.getLogger(__name__)
 
@@ -406,6 +410,31 @@ def verify_database_schema(conn: sqlite3.Connection) -> None:
 
 def init_db(force: bool = False) -> None:
     del force
+    if DATABASE_URL:
+        try:
+            engine = get_engine(DATABASE_URL)
+            Base.metadata.create_all(engine)
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "INSERT INTO businesses(id, name, base_currency) "
+                        "VALUES (1, 'My Business', 'INR') "
+                        "ON CONFLICT (id) DO NOTHING"
+                    )
+                )
+                connection.execute(
+                    text(
+                        "INSERT INTO schema_migrations(version) "
+                        "VALUES (1) ON CONFLICT DO NOTHING"
+                    )
+                )
+            return
+        except Exception as exc:
+            logger.exception("PostgreSQL initialization failed.")
+            raise DatabaseInitializationError(
+                "PostgreSQL initialization failed.",
+                {"backend": "postgresql"},
+            ) from exc
     schema_sql = """
     CREATE TABLE IF NOT EXISTS schema_migrations (
         version INTEGER PRIMARY KEY,
@@ -596,6 +625,30 @@ def add_budget(category: str, period: str, budgeted: float, actual: float = 0.0,
     category_type = category_type.lower().strip()
     if category_type not in {"expense", "revenue"}:
         raise ValueError("category_type must be 'expense' or 'revenue'.")
+    if DATABASE_URL:
+        execute(
+            DATABASE_URL,
+            """INSERT INTO budgets
+               (business_id, category, category_type, period, budgeted, actual, notes)
+               VALUES (:business_id, :category, :category_type, :period, :budgeted, :actual, :notes)
+               RETURNING id""",
+            {
+                "business_id": int(business_id),
+                "category": category.strip(),
+                "category_type": category_type,
+                "period": period.strip(),
+                "budgeted": float(budgeted),
+                "actual": float(actual),
+                "notes": notes.strip(),
+            },
+        )
+        row = fetch_one(
+            DATABASE_URL,
+            "SELECT id FROM budgets WHERE business_id = :business_id "
+            "ORDER BY id DESC LIMIT 1",
+            {"business_id": int(business_id)},
+        )
+        return int(row["id"])
     with database_connection() as conn:
         cur = conn.execute(
             """INSERT INTO budgets(category, category_type, period, budgeted, actual, notes, business_id)
@@ -608,6 +661,18 @@ def add_budget(category: str, period: str, budgeted: float, actual: float = 0.0,
 
 def get_budgets(period: Optional[str] = None, category: Optional[str] = None,
                 business_id: int = 1):
+    if DATABASE_URL:
+        clauses = ["business_id = :business_id"]
+        params = {"business_id": int(business_id)}
+        if period:
+            clauses.append("period = :period")
+            params["period"] = period
+        if category:
+            clauses.append("category = :category")
+            params["category"] = category
+        statement = "SELECT * FROM budgets WHERE " + " AND ".join(clauses)
+        statement += " ORDER BY period DESC, category, id DESC"
+        return fetch_all(DATABASE_URL, statement, params)
     clauses = ["business_id = ?"]
     params = [int(business_id)]
     if period:
@@ -625,6 +690,13 @@ def get_budgets(period: Optional[str] = None, category: Optional[str] = None,
 
 
 def delete_budget(row_id: int, business_id: int = 1) -> None:
+    if DATABASE_URL:
+        execute(
+            DATABASE_URL,
+            "DELETE FROM budgets WHERE id = :row_id AND business_id = :business_id",
+            {"row_id": int(row_id), "business_id": int(business_id)},
+        )
+        return
     with database_connection() as conn:
         conn.execute("DELETE FROM budgets WHERE id = ? AND business_id = ?",
                      (int(row_id), int(business_id)))
@@ -636,6 +708,26 @@ def update_budget(row_id: int, category: str, period: str, budgeted: float,
     category_type = category_type.lower().strip()
     if category_type not in {"expense", "revenue"}:
         raise ValueError("category_type must be 'expense' or 'revenue'.")
+    if DATABASE_URL:
+        execute(
+            DATABASE_URL,
+            """UPDATE budgets
+               SET category = :category, category_type = :category_type,
+                   period = :period, budgeted = :budgeted, actual = :actual,
+                   notes = :notes
+               WHERE id = :row_id AND business_id = :business_id""",
+            {
+                "row_id": int(row_id),
+                "business_id": int(business_id),
+                "category": category.strip(),
+                "category_type": category_type,
+                "period": period.strip(),
+                "budgeted": float(budgeted),
+                "actual": float(actual),
+                "notes": notes.strip(),
+            },
+        )
+        return
     with database_connection() as conn:
         conn.execute(
             """UPDATE budgets
@@ -647,6 +739,23 @@ def update_budget(row_id: int, category: str, period: str, budgeted: float,
 
 
 def save_scenario(name: str, values: dict, business_id: int = 1) -> int:
+    if DATABASE_URL:
+        execute(
+            DATABASE_URL,
+            """INSERT INTO scenarios
+               (business_id, name, dm, dl, mo, quantity, selling_price,
+                variable_cost, fixed_cost)
+               VALUES (:business_id, :name, :dm, :dl, :mo, :quantity,
+                       :selling_price, :variable_cost, :fixed_cost)""",
+            {"business_id": int(business_id), "name": name.strip(), **values},
+        )
+        row = fetch_one(
+            DATABASE_URL,
+            "SELECT id FROM scenarios WHERE business_id = :business_id "
+            "ORDER BY id DESC LIMIT 1",
+            {"business_id": int(business_id)},
+        )
+        return int(row["id"])
     with database_connection() as conn:
         cur = conn.execute(
             """INSERT INTO scenarios(name, dm, dl, mo, quantity, selling_price, variable_cost, fixed_cost, business_id)
@@ -659,6 +768,13 @@ def save_scenario(name: str, values: dict, business_id: int = 1) -> int:
 
 
 def get_scenarios(business_id: int = 1):
+    if DATABASE_URL:
+        return fetch_all(
+            DATABASE_URL,
+            "SELECT * FROM scenarios WHERE business_id = :business_id "
+            "ORDER BY id DESC",
+            {"business_id": int(business_id)},
+        )
     with database_connection() as conn:
         return [dict(r) for r in conn.execute(
             "SELECT * FROM scenarios WHERE business_id = ? ORDER BY id DESC",
@@ -684,6 +800,12 @@ def bulk_insert_budgets(rows, business_id: int = 1) -> int:
 
 
 def get_businesses():
+    if DATABASE_URL:
+        return fetch_all(
+            DATABASE_URL,
+            "SELECT id, name, base_currency, created_at "
+            "FROM businesses ORDER BY name",
+        )
     with database_connection() as conn:
         return [dict(r) for r in conn.execute(
             "SELECT * FROM businesses ORDER BY name"

@@ -15,6 +15,22 @@ DB_PATH = (
     if _configured_db_path
     else Path(__file__).resolve().parent.parent / "data" / "finpilot.db"
 )
+DATABASE_URL = os.getenv(
+    "DATABASE_URL",
+    os.getenv("FINPILOT_DATABASE_URL", ""),
+).strip()
+
+
+def configure_database_url(streamlit_secrets=None):
+    global DATABASE_URL
+    if DATABASE_URL:
+        return DATABASE_URL
+    if streamlit_secrets:
+        database_url = streamlit_secrets.get("DATABASE_URL")
+        if database_url:
+            DATABASE_URL = str(database_url).strip()
+            os.environ["DATABASE_URL"] = DATABASE_URL
+    return DATABASE_URL
 SCHEMA_COLUMN_MAPS = {
     "budgets": {
         "category": ["category", "cost category"],

@@ -50,3 +50,9 @@ SQLite fits a persistent single-instance VM/container or Streamlit Community Clo
 5. Deploy. Streamlit will install `FinPilot/requirements.txt` automatically.
 
 The free tier should be used for demos and single-instance use. SQLite data may be reset when the app restarts or is redeployed; use a managed database for durable production data.
+
+## PostgreSQL
+
+Set `DATABASE_URL` or `FINPILOT_DATABASE_URL` for PostgreSQL-backed deployments.
+Streamlit Community Cloud Secrets are supported with a `DATABASE_URL` secret.
+See `docs/DATABASE_SETUP.md` for local setup, Alembic, and SQLite-to-PostgreSQL migration.

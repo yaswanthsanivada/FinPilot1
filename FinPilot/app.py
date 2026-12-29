@@ -8,9 +8,15 @@ if str(APP_DIR) not in sys.path:
 
 import streamlit as st
 
-from database import DatabaseInitializationError, get_businesses, initialize_database
 import sqlite3
-from modules.config import CURRENCY_SYMBOL
+from modules.config import CURRENCY_SYMBOL, configure_database_url
+
+try:
+    configure_database_url(st.secrets)
+except Exception:
+    configure_database_url()
+
+from database import DatabaseInitializationError, get_businesses, initialize_database
 from pages.overview import overview
 from pages.costing_3d import costing_3d
 from pages.budgeting import budgeting
