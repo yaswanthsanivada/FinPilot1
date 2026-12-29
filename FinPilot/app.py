@@ -8,7 +8,8 @@ if str(APP_DIR) not in sys.path:
 
 import streamlit as st
 
-from database import get_businesses, initialize_database
+from database import DatabaseInitializationError, get_businesses, initialize_database
+import sqlite3
 from modules.config import CURRENCY_SYMBOL
 from pages.overview import overview
 from pages.costing_3d import costing_3d
@@ -29,10 +30,13 @@ st.set_page_config(
 )
 
 
-@st.cache_resource(show_spinner=False)
 def setup_database():
-    initialize_database()
-    return True
+    try:
+        initialize_database(force=True)
+        return True
+    except (DatabaseInitializationError, sqlite3.Error):
+        st.error("Database initialization failed. Please retry or contact the administrator.")
+        st.stop()
 
 
 setup_database()

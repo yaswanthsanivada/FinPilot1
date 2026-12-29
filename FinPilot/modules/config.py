@@ -1,4 +1,5 @@
 """Central customization point for FinPilot."""
+import os
 from pathlib import Path
 
 CURRENCY_SYMBOL = "₹"
@@ -8,7 +9,12 @@ DEFAULT_WORKSHOP = {
 }
 ALLOWED_UPLOAD_TYPES = ["csv", "xlsx"]
 MAX_UPLOAD_MB = 10
-DB_PATH = Path(__file__).resolve().parent.parent / "data" / "finpilot.db"
+_configured_db_path = os.getenv("FINPILOT_DB_PATH")
+DB_PATH = (
+    Path(_configured_db_path).expanduser().resolve()
+    if _configured_db_path
+    else Path(__file__).resolve().parent.parent / "data" / "finpilot.db"
+)
 SCHEMA_COLUMN_MAPS = {
     "budgets": {
         "category": ["category", "cost category"],
