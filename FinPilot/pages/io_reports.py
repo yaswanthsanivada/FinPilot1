@@ -27,6 +27,7 @@ def _variance_frame(df):
 
 def io_reports():
     st.title("Data Import & Exports")
+    business_id = int(st.session_state.get("business_id", 1))
 
     st.subheader("Import budgets")
     uploaded = st.file_uploader(
@@ -53,7 +54,10 @@ def io_reports():
                     st.error(str(exc))
 
                 if st.button("Import file", width="content"):
-                    inserted, skipped, warnings = import_budgets(uploaded, bulk_insert_budgets)
+                    inserted, skipped, warnings = import_budgets(
+                        uploaded,
+                        lambda rows: bulk_insert_budgets(rows, business_id),
+                    )
                     st.success(f"Inserted: {inserted}")
                     st.info(f"Skipped: {skipped}")
                     for warning in warnings:
@@ -62,7 +66,7 @@ def io_reports():
                 st.error(str(exc))
 
     st.subheader("In-memory downloads")
-    budgets = pd.DataFrame(get_budgets())
+    budgets = pd.DataFrame(get_budgets(business_id=business_id))
     report = _variance_frame(budgets)
     excel = generate_excel([("Budgets", budgets), ("Variance", report)])
     pdf = generate_pdf("FinPilot CMA Report", [("Budgets", budgets), ("Variance", report)])

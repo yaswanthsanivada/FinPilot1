@@ -16,5 +16,6 @@ SCHEMA_COLUMN_MAPS = {
         "budgeted": ["budgeted", "budget", "planned_amount", "budgeted_amount"],
         "actual": ["actual", "actual_amount"],
         "notes": ["notes", "description"],
+        "category_type": ["category_type", "type", "budget_type"],
     }
 }

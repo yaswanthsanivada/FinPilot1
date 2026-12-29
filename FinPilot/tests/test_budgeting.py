@@ -11,8 +11,13 @@ def test_variance_favorable():
 
 def test_variance_zero_budget():
     result = variance(10, 0)
-    assert result["CV_pct"] == 0
-    assert result["BU_pct"] == 0
+    assert result["CV_pct"] is None
+    assert result["BU_pct"] is None
+
+
+def test_revenue_variance_is_inverse():
+    assert variance(120, 100, "revenue")["classification"] == "Favorable"
+    assert variance(80, 100, "revenue")["classification"] == "Unfavorable"
 
 
 def test_category_aggregations():

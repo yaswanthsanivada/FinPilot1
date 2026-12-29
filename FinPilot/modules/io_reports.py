@@ -45,11 +45,15 @@ def normalize_budget_frame(df):
         df["actual"] = 0.0
     if "notes" not in df.columns:
         df["notes"] = ""
+    if "category_type" not in df.columns:
+        df["category_type"] = "expense"
     df["category"] = df["category"].astype("string").str.strip()
     df["period"] = df["period"].astype("string").str.strip()
     df["budgeted"] = pd.to_numeric(df["budgeted"], errors="coerce")
     df["actual"] = pd.to_numeric(df["actual"], errors="coerce").fillna(0)
     df["notes"] = df["notes"].fillna("").astype(str).str.strip()
+    df["category_type"] = df["category_type"].fillna("expense").astype(str).str.strip().str.lower()
+    df["category_type"] = df["category_type"].where(df["category_type"].isin(["expense", "revenue"]), "expense")
     df["period"] = pd.to_datetime(df["period"], errors="coerce").dt.strftime("%Y-%m")
     valid = df[
         df["category"].notna() & df["category"].ne("")
@@ -70,7 +74,7 @@ def import_budgets(source, bulk_insert) -> tuple[int, int, list]:
         valid, warnings = normalize_budget_frame(df)
     except (ValueError, pd.errors.ParserError) as exc:
         return 0, 0, [str(exc)]
-    rows = [(r.category, r.period, float(r.budgeted), float(r.actual), r.notes)
+    rows = [(r.category, r.category_type, r.period, float(r.budgeted), float(r.actual), r.notes)
             for r in valid.itertuples(index=False)]
     inserted = bulk_insert(rows) if rows else 0
     return inserted, len(df) - len(valid), warnings

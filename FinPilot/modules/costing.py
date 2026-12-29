@@ -4,6 +4,8 @@ import math
 
 def product_cost(dm: float, dl: float, mo: float, quantity: float):
     dm, dl, mo, quantity = map(float, (dm, dl, mo, quantity))
+    if any(value < 0 for value in (dm, dl, mo)):
+        raise ValueError("Cost inputs cannot be negative.")
     if quantity <= 0:
         raise ValueError("Quantity must be greater than zero.")
     tpc = (dm * quantity) + (dl * quantity) + mo

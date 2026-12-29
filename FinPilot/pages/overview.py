@@ -34,7 +34,10 @@ def overview():
 
     period = st.session_state.get("period_filter", "All periods")
     selected_period = None if period.strip().lower() == "all periods" or not period.strip() else period.strip()
-    budgets = pd.DataFrame(get_budgets(period=selected_period))
+    budgets = pd.DataFrame(get_budgets(
+        period=selected_period,
+        business_id=int(st.session_state.get("business_id", 1)),
+    ))
     summary = portfolio_summary(budgets.to_dict("records")) if not budgets.empty else {
         "budgeted": 0.0, "actual": 0.0, "net_variance": 0.0, "utilization": 0.0
     }
@@ -83,7 +86,9 @@ def overview():
     with left:
         st.dataframe(budgets.head(20), width="stretch", hide_index=True)
     with right:
-        scenarios = pd.DataFrame(get_scenarios())
+        scenarios = pd.DataFrame(get_scenarios(
+            int(st.session_state.get("business_id", 1))
+        ))
         st.markdown("**Recent saved scenarios**")
         if scenarios.empty:
             st.caption("No scenarios saved yet.")

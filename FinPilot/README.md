@@ -22,11 +22,17 @@ python -m unittest discover
 ## Architecture
 
 - `app.py`: Modern Streamlit navigation frame, shared filters, database setup, and theme.
-- `pages/`: Overview, costing/3D simulation, budgeting, and data/report screens.
+- `pages/`: Overview, cost management, budgeting, profitability, inventory, cash flow,
+  financial intelligence, reports, and administration screens.
 - `database.py`: SQLite connection factory, idempotent initialization/migrations, parameterized CRUD.
 - `modules/costing.py`: Product costing and marginal costing formulas.
 - `modules/budgeting.py`: Variance and budget aggregation formulas.
 - `modules/io_reports.py`: normalized CSV/XLSX imports and in-memory Excel/PDF exports.
+- `modules/profitability.py`: gross, operating, and net profitability calculations.
+- `modules/inventory.py`: stock movement validation and inventory valuation.
+- `modules/cashflow.py`: operating, investing, financing, and net cash-flow aggregation.
+- `modules/intelligence.py`: transparent threshold-based financial anomaly detection.
+- `modules/auth.py`: PBKDF2 password hashing and verification.
 - `modules/config.py`: currency, defaults, upload types, and schema aliases.
 
 Formula customization belongs in the costing/budgeting modules; currency, defaults, upload types, and import column aliases belong in `modules/config.py`. UI styling can be adjusted in the CSS block in `app.py` and theme tokens in `.streamlit/config.toml`.

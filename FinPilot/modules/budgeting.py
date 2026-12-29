@@ -1,17 +1,22 @@
 """Pure budgeting and variance calculations."""
 
 
-def variance(actual: float, budget: float):
+def variance(actual: float, budget: float, category_type: str = "expense"):
     a, b = float(actual), float(budget)
+    category_type = category_type.lower().strip()
+    if category_type not in {"expense", "revenue"}:
+        raise ValueError("category_type must be 'expense' or 'revenue'.")
+    if a < 0 or b < 0:
+        raise ValueError("Actual and budget values must be non-negative.")
     cv = a - b
-    cv_pct = (cv / b * 100) if b else 0.0
-    bu_pct = (a / b * 100) if b else 0.0
-    if cv > 0:
-        classification = "Unfavorable"
-    elif cv < 0:
+    cv_pct = (cv / b * 100) if b else None
+    bu_pct = (a / b * 100) if b else None
+    if cv == 0:
+        classification = "On Budget"
+    elif (category_type == "expense" and cv < 0) or (category_type == "revenue" and cv > 0):
         classification = "Favorable"
     else:
-        classification = "On Budget"
+        classification = "Unfavorable"
     return {"CV": cv, "CV_pct": cv_pct, "BU_pct": bu_pct, "classification": classification}
 
 

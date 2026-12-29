@@ -1,12 +1,17 @@
 """Modern Streamlit router and shared shell for FinPilot."""
 import streamlit as st
 
-from database import initialize_database
+from database import get_businesses, initialize_database
 from modules.config import CURRENCY_SYMBOL
 from pages.overview import overview
 from pages.costing_3d import costing_3d
 from pages.budgeting import budgeting
 from pages.io_reports import io_reports
+from pages.profitability import profitability_page
+from pages.inventory import inventory_page
+from pages.cash_flow import cash_flow_page
+from pages.intelligence import intelligence_page
+from pages.settings import settings_page
 
 
 st.set_page_config(
@@ -54,6 +59,16 @@ st.sidebar.markdown("## FinPilot")
 st.sidebar.caption("CMA decision workspace")
 st.session_state.setdefault("period_filter", "All periods")
 st.session_state.setdefault("currency_symbol", CURRENCY_SYMBOL)
+st.session_state.setdefault("business_id", 1)
+
+businesses = get_businesses()
+business_options = {row["name"]: int(row["id"]) for row in businesses}
+selected_business = st.sidebar.selectbox(
+    "Business",
+    list(business_options),
+    index=0,
+)
+st.session_state["business_id"] = business_options[selected_business]
 
 period_filter = st.sidebar.text_input(
     "Global period",
@@ -63,12 +78,27 @@ st.session_state["currency_symbol"] = CURRENCY_SYMBOL
 
 # Pages are registered here; no pages/ auto-discovery is used.
 overview_page = st.Page(overview, title="Overview", default=True)
-costing_page = st.Page(costing_3d, title="Costing & 3D Simulator")
+costing_page = st.Page(costing_3d, title="Cost Management")
 budgeting_page = st.Page(budgeting, title="Budget & Variance")
+profitability_page = st.Page(profitability_page, title="Profitability")
+inventory_page = st.Page(inventory_page, title="Inventory")
+cash_page = st.Page(cash_flow_page, title="Cash Flow")
+intelligence_page = st.Page(intelligence_page, title="Financial Intelligence")
 io_page = st.Page(io_reports, title="Data & Reports")
+settings_page = st.Page(settings_page, title="Settings & Administration")
 
 navigation = st.navigation(
-    [overview_page, costing_page, budgeting_page, io_page],
+    [
+        overview_page,
+        costing_page,
+        budgeting_page,
+        profitability_page,
+        inventory_page,
+        cash_page,
+        intelligence_page,
+        io_page,
+        settings_page,
+    ],
     position="sidebar",
 )
 navigation.run()

@@ -100,5 +100,5 @@ def costing_3d():
             "dm": dm, "dl": dl, "mo": mo, "quantity": quantity,
             "selling_price": selling_price, "variable_cost": variable_cost,
             "fixed_cost": fixed_cost,
-        })
+        }, int(st.session_state.get("business_id", 1)))
         st.success("Scenario saved.")

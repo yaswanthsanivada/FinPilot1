@@ -2,6 +2,7 @@
 import sqlite3
 from typing import Optional
 from modules.config import DB_PATH
+from modules.auth import hash_password, verify_password
 
 _DB_INITIALIZED = False
 
@@ -25,9 +26,34 @@ def init_db(force: bool = False) -> None:
                 version INTEGER PRIMARY KEY,
                 applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE IF NOT EXISTS businesses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                base_currency TEXT NOT NULL DEFAULT 'INR',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL UNIQUE,
+                display_name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                password_salt TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS memberships (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('Business Owner','Administrator','Finance Manager','Analyst')),
+                UNIQUE(business_id, user_id),
+                FOREIGN KEY(business_id) REFERENCES businesses(id),
+                FOREIGN KEY(user_id) REFERENCES users(id)
+            );
             CREATE TABLE IF NOT EXISTS budgets (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 category TEXT NOT NULL,
+                category_type TEXT NOT NULL DEFAULT 'expense',
                 period TEXT NOT NULL,
                 budgeted REAL NOT NULL,
                 actual REAL NOT NULL DEFAULT 0,
@@ -45,10 +71,98 @@ def init_db(force: bool = False) -> None:
                 fixed_cost REAL NOT NULL,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE IF NOT EXISTS revenue_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_id INTEGER NOT NULL DEFAULT 1,
+                period TEXT NOT NULL,
+                category TEXT NOT NULL,
+                amount REAL NOT NULL,
+                quantity REAL NOT NULL DEFAULT 0,
+                notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(business_id) REFERENCES businesses(id)
+            );
+            CREATE TABLE IF NOT EXISTS expense_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_id INTEGER NOT NULL DEFAULT 1,
+                period TEXT NOT NULL,
+                category TEXT NOT NULL,
+                amount REAL NOT NULL,
+                notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(business_id) REFERENCES businesses(id)
+            );
+            CREATE TABLE IF NOT EXISTS products (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_id INTEGER NOT NULL DEFAULT 1,
+                name TEXT NOT NULL,
+                sku TEXT,
+                unit_cost REAL NOT NULL DEFAULT 0,
+                selling_price REAL NOT NULL DEFAULT 0,
+                reorder_level REAL NOT NULL DEFAULT 0,
+                UNIQUE(business_id, sku),
+                FOREIGN KEY(business_id) REFERENCES businesses(id)
+            );
+            CREATE TABLE IF NOT EXISTS inventory_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_id INTEGER NOT NULL DEFAULT 1,
+                product_id INTEGER NOT NULL,
+                movement_type TEXT NOT NULL CHECK(movement_type IN ('stock_in','stock_out','adjustment','transfer')),
+                quantity REAL NOT NULL,
+                unit_cost REAL NOT NULL DEFAULT 0,
+                reference TEXT DEFAULT '',
+                period TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(business_id) REFERENCES businesses(id),
+                FOREIGN KEY(product_id) REFERENCES products(id)
+            );
+            CREATE TABLE IF NOT EXISTS cash_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_id INTEGER NOT NULL DEFAULT 1,
+                period TEXT NOT NULL,
+                category TEXT NOT NULL,
+                cash_flow_type TEXT NOT NULL CHECK(cash_flow_type IN ('operating','investing','financing')),
+                direction TEXT NOT NULL CHECK(direction IN ('inflow','outflow')),
+                amount REAL NOT NULL,
+                counterparty TEXT DEFAULT '',
+                due_date TEXT,
+                status TEXT NOT NULL DEFAULT 'recorded',
+                notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(business_id) REFERENCES businesses(id)
+            );
+            CREATE TABLE IF NOT EXISTS financial_alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_id INTEGER NOT NULL DEFAULT 1,
+                period TEXT NOT NULL,
+                category TEXT NOT NULL,
+                issue TEXT NOT NULL,
+                severity TEXT NOT NULL CHECK(severity IN ('low','medium','high')),
+                baseline REAL,
+                actual REAL,
+                deviation REAL,
+                suggested_action TEXT NOT NULL,
+                resolved INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(business_id) REFERENCES businesses(id)
+            );
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_id INTEGER NOT NULL DEFAULT 1,
+                user_id INTEGER,
+                action TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                entity_id INTEGER,
+                details TEXT DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(business_id) REFERENCES businesses(id),
+                FOREIGN KEY(user_id) REFERENCES users(id)
+            );
             """
         )
         budget_columns = {row["name"] for row in conn.execute("PRAGMA table_info(budgets)").fetchall()}
         for column, definition in (
+            ("category_type", "TEXT NOT NULL DEFAULT 'expense'"),
             ("period", "TEXT"), ("budgeted", "REAL"), ("actual", "REAL"), ("notes", "TEXT DEFAULT ''")
         ):
             if column not in budget_columns:
@@ -60,7 +174,23 @@ def init_db(force: bool = False) -> None:
             conn.execute("UPDATE budgets SET period = COALESCE(NULLIF(period, ''), month_year)")
         if "actual_amount" in budget_columns and "actual" in budget_columns:
             conn.execute("UPDATE budgets SET actual = COALESCE(actual, actual_amount)")
+        for table in ("budgets", "scenarios"):
+            table_columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if "business_id" not in table_columns:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN business_id INTEGER NOT NULL DEFAULT 1")
+        conn.execute("INSERT OR IGNORE INTO businesses(id, name) VALUES (1, 'My Business')")
+        conn.executescript(
+            """
+            CREATE INDEX IF NOT EXISTS idx_budgets_business_period ON budgets(business_id, period);
+            CREATE INDEX IF NOT EXISTS idx_revenue_business_period ON revenue_records(business_id, period);
+            CREATE INDEX IF NOT EXISTS idx_expense_business_period ON expense_records(business_id, period);
+            CREATE INDEX IF NOT EXISTS idx_inventory_business_product ON inventory_transactions(business_id, product_id);
+            CREATE INDEX IF NOT EXISTS idx_cash_business_period ON cash_transactions(business_id, period);
+            CREATE INDEX IF NOT EXISTS idx_alerts_business_period ON financial_alerts(business_id, period);
+            """
+        )
         conn.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (1)")
+        conn.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (2)")
     _DB_INITIALIZED = True
 
 
@@ -68,17 +198,26 @@ def initialize_database(force: bool = False) -> None:
     init_db(force)
 
 
-def add_budget(category: str, period: str, budgeted: float, actual: float = 0.0, notes: str = "") -> int:
+def add_budget(category: str, period: str, budgeted: float, actual: float = 0.0,
+               notes: str = "", category_type: str = "expense",
+               business_id: int = 1) -> int:
+    category_type = category_type.lower().strip()
+    if category_type not in {"expense", "revenue"}:
+        raise ValueError("category_type must be 'expense' or 'revenue'.")
     with get_connection() as conn:
         cur = conn.execute(
-            "INSERT INTO budgets(category, period, budgeted, actual, notes) VALUES (?, ?, ?, ?, ?)",
-            (category.strip(), period.strip(), float(budgeted), float(actual), notes.strip()),
+            """INSERT INTO budgets(category, category_type, period, budgeted, actual, notes, business_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (category.strip(), category_type, period.strip(), float(budgeted),
+             float(actual), notes.strip(), int(business_id)),
         )
         return int(cur.lastrowid)
 
 
-def get_budgets(period: Optional[str] = None, category: Optional[str] = None):
-    clauses, params = [], []
+def get_budgets(period: Optional[str] = None, category: Optional[str] = None,
+                business_id: int = 1):
+    clauses = ["business_id = ?"]
+    params = [int(business_id)]
     if period:
         clauses.append("period = ?")
         params.append(period)
@@ -93,43 +232,313 @@ def get_budgets(period: Optional[str] = None, category: Optional[str] = None):
         return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
-def delete_budget(row_id: int) -> None:
+def delete_budget(row_id: int, business_id: int = 1) -> None:
     with get_connection() as conn:
-        conn.execute("DELETE FROM budgets WHERE id = ?", (int(row_id),))
+        conn.execute("DELETE FROM budgets WHERE id = ? AND business_id = ?",
+                     (int(row_id), int(business_id)))
 
 
 def update_budget(row_id: int, category: str, period: str, budgeted: float,
-                  actual: float, notes: str) -> None:
+                  actual: float, notes: str, category_type: str = "expense",
+                  business_id: int = 1) -> None:
+    category_type = category_type.lower().strip()
+    if category_type not in {"expense", "revenue"}:
+        raise ValueError("category_type must be 'expense' or 'revenue'.")
     with get_connection() as conn:
         conn.execute(
             """UPDATE budgets
-               SET category = ?, period = ?, budgeted = ?, actual = ?, notes = ?
-               WHERE id = ?""",
-            (category.strip(), period.strip(), float(budgeted), float(actual),
-             notes.strip(), int(row_id)),
+               SET category = ?, category_type = ?, period = ?, budgeted = ?, actual = ?, notes = ?
+               WHERE id = ? AND business_id = ?""",
+            (category.strip(), category_type, period.strip(), float(budgeted),
+             float(actual), notes.strip(), int(row_id), int(business_id)),
         )
 
 
-def save_scenario(name: str, values: dict) -> int:
+def save_scenario(name: str, values: dict, business_id: int = 1) -> int:
     with get_connection() as conn:
         cur = conn.execute(
-            """INSERT INTO scenarios(name, dm, dl, mo, quantity, selling_price, variable_cost, fixed_cost)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            """INSERT INTO scenarios(name, dm, dl, mo, quantity, selling_price, variable_cost, fixed_cost, business_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (name.strip(), values["dm"], values["dl"], values["mo"], values["quantity"],
-             values["selling_price"], values["variable_cost"], values["fixed_cost"]),
+             values["selling_price"], values["variable_cost"], values["fixed_cost"],
+             int(business_id)),
         )
         return int(cur.lastrowid)
 
 
-def get_scenarios():
+def get_scenarios(business_id: int = 1):
     with get_connection() as conn:
-        return [dict(r) for r in conn.execute("SELECT * FROM scenarios ORDER BY id DESC").fetchall()]
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM scenarios WHERE business_id = ? ORDER BY id DESC",
+            (int(business_id),)
+        ).fetchall()]
 
 
-def bulk_insert_budgets(rows) -> int:
+def bulk_insert_budgets(rows, business_id: int = 1) -> int:
+    normalized = []
+    for row in rows:
+        if len(row) == 5:
+            category, period, budgeted, actual, notes = row
+            normalized.append((category, "expense", period, budgeted, actual, notes, int(business_id)))
+        else:
+            normalized.append((*tuple(row), int(business_id)))
     with get_connection() as conn:
         before = conn.total_changes
         conn.executemany(
-            "INSERT INTO budgets(category, period, budgeted, actual, notes) VALUES (?, ?, ?, ?, ?)", rows
+            """INSERT INTO budgets(category, category_type, period, budgeted, actual, notes, business_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""", normalized
         )
         return conn.total_changes - before
+
+
+def get_businesses():
+    with get_connection() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM businesses ORDER BY name"
+        ).fetchall()]
+
+
+def add_revenue(period: str, category: str, amount: float, quantity: float = 0,
+                notes: str = "", business_id: int = 1) -> int:
+    amount = float(amount)
+    quantity = float(quantity)
+    if amount < 0 or quantity < 0:
+        raise ValueError("Revenue amount and quantity cannot be negative.")
+    with get_connection() as conn:
+        cur = conn.execute(
+            """INSERT INTO revenue_records(business_id, period, category, amount, quantity, notes)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (int(business_id), period.strip(), category.strip(), amount, quantity, notes.strip()),
+        )
+        return int(cur.lastrowid)
+
+
+def get_revenues(business_id: int = 1, period: Optional[str] = None):
+    clauses = ["business_id = ?"]
+    params = [int(business_id)]
+    if period:
+        clauses.append("period = ?")
+        params.append(period)
+    with get_connection() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM revenue_records WHERE " + " AND ".join(clauses) +
+            " ORDER BY period DESC, id DESC", params
+        ).fetchall()]
+
+
+def add_expense(period: str, category: str, amount: float, notes: str = "",
+                business_id: int = 1) -> int:
+    amount = float(amount)
+    if amount < 0:
+        raise ValueError("Expense amount cannot be negative.")
+    with get_connection() as conn:
+        cur = conn.execute(
+            """INSERT INTO expense_records(business_id, period, category, amount, notes)
+               VALUES (?, ?, ?, ?, ?)""",
+            (int(business_id), period.strip(), category.strip(), amount, notes.strip()),
+        )
+        return int(cur.lastrowid)
+
+
+def get_expenses(business_id: int = 1, period: Optional[str] = None):
+    clauses = ["business_id = ?"]
+    params = [int(business_id)]
+    if period:
+        clauses.append("period = ?")
+        params.append(period)
+    with get_connection() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM expense_records WHERE " + " AND ".join(clauses) +
+            " ORDER BY period DESC, id DESC", params
+        ).fetchall()]
+
+
+def add_product(name: str, sku: str, unit_cost: float, selling_price: float,
+                reorder_level: float = 0, business_id: int = 1) -> int:
+    values = tuple(map(float, (unit_cost, selling_price, reorder_level)))
+    if any(value < 0 for value in values):
+        raise ValueError("Product cost, price, and reorder level cannot be negative.")
+    with get_connection() as conn:
+        cur = conn.execute(
+            """INSERT INTO products(business_id, name, sku, unit_cost, selling_price, reorder_level)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (int(business_id), name.strip(), sku.strip(), *values),
+        )
+        return int(cur.lastrowid)
+
+
+def get_products(business_id: int = 1):
+    with get_connection() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM products WHERE business_id = ? ORDER BY name",
+            (int(business_id),)
+        ).fetchall()]
+
+
+def add_inventory_movement(business_id: int, product_id: int, movement_type: str,
+                           quantity: float, unit_cost: float, period: str,
+                           reference: str = "") -> int:
+    quantity = float(quantity)
+    unit_cost = float(unit_cost)
+    if quantity < 0 or unit_cost < 0:
+        raise ValueError("Movement quantity and unit cost cannot be negative.")
+    if movement_type not in {"stock_in", "stock_out", "adjustment", "transfer"}:
+        raise ValueError("Unsupported inventory movement.")
+    with get_connection() as conn:
+        cur = conn.execute(
+            """INSERT INTO inventory_transactions
+               (business_id, product_id, movement_type, quantity, unit_cost, reference, period)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (int(business_id), int(product_id), movement_type, quantity, unit_cost,
+             reference.strip(), period.strip()),
+        )
+        return int(cur.lastrowid)
+
+
+def get_inventory_movements(business_id: int = 1):
+    with get_connection() as conn:
+        return [dict(r) for r in conn.execute(
+            """SELECT t.*, p.name AS product_name, p.reorder_level
+               FROM inventory_transactions t
+               JOIN products p ON p.id = t.product_id
+               WHERE t.business_id = ?
+               ORDER BY t.period DESC, t.id DESC""",
+            (int(business_id),)
+        ).fetchall()]
+
+
+def add_cash_transaction(business_id: int, period: str, category: str, cash_flow_type: str,
+                         direction: str, amount: float, counterparty: str = "",
+                         due_date: str = "", status: str = "recorded",
+                         notes: str = "") -> int:
+    amount = float(amount)
+    if amount < 0:
+        raise ValueError("Cash amount cannot be negative.")
+    if cash_flow_type not in {"operating", "investing", "financing"}:
+        raise ValueError("Invalid cash-flow type.")
+    if direction not in {"inflow", "outflow"}:
+        raise ValueError("Invalid cash direction.")
+    with get_connection() as conn:
+        cur = conn.execute(
+            """INSERT INTO cash_transactions
+               (business_id, period, category, cash_flow_type, direction, amount,
+                counterparty, due_date, status, notes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (int(business_id), period.strip(), category.strip(), cash_flow_type,
+             direction, amount, counterparty.strip(), due_date or None, status, notes.strip()),
+        )
+        return int(cur.lastrowid)
+
+
+def get_cash_transactions(business_id: int = 1, period: Optional[str] = None):
+    clauses = ["business_id = ?"]
+    params = [int(business_id)]
+    if period:
+        clauses.append("period = ?")
+        params.append(period)
+    with get_connection() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM cash_transactions WHERE " + " AND ".join(clauses) +
+            " ORDER BY period DESC, id DESC", params
+        ).fetchall()]
+
+
+def save_financial_alerts(alerts, business_id: int = 1) -> int:
+    with get_connection() as conn:
+        conn.execute("DELETE FROM financial_alerts WHERE business_id = ? AND resolved = 0",
+                     (int(business_id),))
+        before = conn.total_changes
+        conn.executemany(
+            """INSERT INTO financial_alerts
+               (business_id, period, category, issue, severity, baseline, actual,
+                deviation, suggested_action)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (int(business_id), alert["period"], alert["category"], alert["issue"],
+                 alert["severity"], alert["baseline"], alert["actual"],
+                 alert["deviation"], alert["suggested_action"])
+                for alert in alerts
+            ],
+        )
+        return conn.total_changes - before
+
+
+def get_financial_alerts(business_id: int = 1):
+    with get_connection() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM financial_alerts WHERE business_id = ? AND resolved = 0 "
+            "ORDER BY severity DESC, period DESC",
+            (int(business_id),)
+        ).fetchall()]
+
+
+def create_business(name: str, base_currency: str = "INR") -> int:
+    if not name.strip():
+        raise ValueError("Business name is required.")
+    with get_connection() as conn:
+        cur = conn.execute(
+            "INSERT INTO businesses(name, base_currency) VALUES (?, ?)",
+            (name.strip(), base_currency.strip() or "INR"),
+        )
+        return int(cur.lastrowid)
+
+
+def register_user(email: str, display_name: str, password: str,
+                  business_id: int = 1, role: str = "Business Owner") -> int:
+    email = email.strip().lower()
+    if not email or "@" not in email:
+        raise ValueError("A valid email address is required.")
+    if role not in {"Business Owner", "Administrator", "Finance Manager", "Analyst"}:
+        raise ValueError("Invalid role.")
+    password_hash, salt = hash_password(password)
+    with get_connection() as conn:
+        try:
+            cur = conn.execute(
+                """INSERT INTO users(email, display_name, password_hash, password_salt)
+                   VALUES (?, ?, ?, ?)""",
+                (email, display_name.strip(), password_hash, salt),
+            )
+            user_id = int(cur.lastrowid)
+            conn.execute(
+                "INSERT INTO memberships(business_id, user_id, role) VALUES (?, ?, ?)",
+                (int(business_id), user_id, role),
+            )
+            return user_id
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("Email is already registered.") from exc
+
+
+def authenticate_user(email: str, password: str):
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE email = ? AND is_active = 1",
+            (email.strip().lower(),),
+        ).fetchone()
+    if not row:
+        return None
+    if not verify_password(password, row["password_hash"], row["password_salt"]):
+        return None
+    return dict(row)
+
+
+def get_user_memberships(user_id: int):
+    with get_connection() as conn:
+        return [dict(r) for r in conn.execute(
+            """SELECT m.role, b.id AS business_id, b.name, b.base_currency
+               FROM memberships m
+               JOIN businesses b ON b.id = m.business_id
+               WHERE m.user_id = ?""",
+            (int(user_id),)
+        ).fetchall()]
+
+
+def write_audit_log(business_id: int, user_id: Optional[int], action: str,
+                    entity_type: str, entity_id: Optional[int] = None,
+                    details: str = "") -> int:
+    with get_connection() as conn:
+        cur = conn.execute(
+            """INSERT INTO audit_logs(business_id, user_id, action, entity_type, entity_id, details)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (int(business_id), user_id, action, entity_type, entity_id, details),
+        )
+        return int(cur.lastrowid)
